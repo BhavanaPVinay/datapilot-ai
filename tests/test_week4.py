@@ -127,3 +127,10 @@ def test_docker_and_ci_artifacts_exist_and_valid() -> None:
     commands = "\n".join(str(step.get("run", "")) for step in steps)
     assert "pytest -v" in commands
     assert "python -m eval_suite --min-pass-rate 0.90" in commands
+
+
+def test_cors_allows_local_vite_origins(api_client: TestClient) -> None:
+    for origin in ("http://localhost:5173", "http://127.0.0.1:5173"):
+        resp = api_client.get("/health", headers={"Origin": origin})
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == origin

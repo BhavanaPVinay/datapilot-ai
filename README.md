@@ -84,6 +84,28 @@ uvicorn api:app --port 8000
 
 ---
 
+## Frontend Dashboard
+
+A lightweight React + TypeScript executive dashboard is included in `frontend/` (Vite).
+
+1. Start the FastAPI backend:
+
+```bash
+uvicorn api:app --reload --port 8000
+```
+
+2. In a second terminal, install dependencies and launch the Vite dev server:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173` in your browser. Set `VITE_API_URL` if your API runs on a non-default origin (defaults to `http://localhost:8000`).
+
+---
+
 ## Docker Setup
 
 ```bash
