@@ -18,6 +18,7 @@ from agents import (
 )
 from data_quality import DataQualityEngine
 from db import get_engine, get_schema_metadata, init_db
+from eval_suite import run_evaluation
 from seed_data import seed_database
 from sql_safety import SQLSafetyError, execute_readonly_query
 
@@ -260,6 +261,15 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return record.model_dump()
+
+    @app.get("/eval/summary")
+    def eval_summary(request: Request) -> dict[str, Any]:
+        engine = _ensure_engine(
+            request.app,
+            database_url=database_url,
+            num_transactions=seed_num_transactions,
+        )
+        return run_evaluation(engine=engine)
 
     return app
 

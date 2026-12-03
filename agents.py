@@ -295,6 +295,22 @@ def _rule_based_sql_generator(
         )
         return "sql", sql
 
+    # Customer / segment queries (checked before generic trend/product so "segment trends" hits customers)
+    if any(w in q for w in ("customer", "segment", "enterprise", "smb", "mid-market", "consumer", "pii")):
+        sql = (
+            "SELECT c.segment, "
+            "COUNT(DISTINCT c.id) AS customer_count, "
+            "COUNT(t.id) AS transaction_count, "
+            "ROUND(SUM(t.total_amount), 2) AS total_revenue, "
+            "ROUND(AVG(t.total_amount), 2) AS avg_order_value "
+            "FROM transactions t "
+            "JOIN customers c ON c.id = t.customer_id "
+            "GROUP BY c.segment "
+            "ORDER BY total_revenue DESC "
+            "LIMIT 20"
+        )
+        return "sql", sql
+
     # Monthly / time trend
     if any(w in q for w in ("month", "monthly", "trend", "over time", "quarter", "seasonal")):
         month_expr = (
@@ -330,22 +346,6 @@ def _rule_based_sql_generator(
             "GROUP BY r.id, r.name, r.country_code "
             "ORDER BY net_revenue DESC "
             "LIMIT 50"
-        )
-        return "sql", sql
-
-    # Customer / segment queries (also exercises sensitive customer table detection)
-    if any(w in q for w in ("customer", "segment", "enterprise", "smb", "mid-market", "consumer", "pii")):
-        sql = (
-            "SELECT c.segment, "
-            "COUNT(DISTINCT c.id) AS customer_count, "
-            "COUNT(t.id) AS transaction_count, "
-            "ROUND(SUM(t.total_amount), 2) AS total_revenue, "
-            "ROUND(AVG(t.total_amount), 2) AS avg_order_value "
-            "FROM transactions t "
-            "JOIN customers c ON c.id = t.customer_id "
-            "GROUP BY c.segment "
-            "ORDER BY total_revenue DESC "
-            "LIMIT 20"
         )
         return "sql", sql
 
