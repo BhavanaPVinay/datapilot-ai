@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from agents import (
+    ApprovalManager,
+    ApprovalNotFoundError,
+    DataPilotOrchestrator,
+    get_approval_manager,
+)
 from data_quality import DataQualityEngine
 from db import get_engine, get_schema_metadata, init_db
 from seed_data import seed_database
@@ -38,6 +44,35 @@ class SQLExecuteResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class AskRequest(BaseModel):
+    """Natural language analytics / quality question payload for POST /ask."""
+
+    question: str = Field(..., description="Natural language analytical or data quality question.")
+    require_approval: bool = Field(
+        default=False,
+        description="Whether to pause and require human approval before execution.",
+    )
+    reviewer: Optional[str] = Field(
+        default=None,
+        description="Optional requester or reviewer identifier.",
+    )
+    approval_id: Optional[str] = Field(
+        default=None,
+        description="Optional resolved approval ID to resume execution.",
+    )
+
+
+class ApprovalActionRequest(BaseModel):
+    """Optional payload for approving or rejecting an approval request."""
+
+    reviewer: Optional[str] = Field(default=None, description="Reviewer identifier.")
+    note: Optional[str] = Field(default=None, description="Optional review note.")
+    execute: bool = Field(
+        default=True,
+        description="Whether to execute the approved query immediately upon approval.",
+    )
+
+
 def _ensure_engine(app: FastAPI, database_url: Optional[str] = None, num_transactions: int = 5000) -> Engine:
     engine = getattr(app.state, "engine", None)
     if engine is None:
@@ -51,6 +86,7 @@ def _ensure_engine(app: FastAPI, database_url: Optional[str] = None, num_transac
 def create_app(
     database_url: Optional[str] = None,
     seed_num_transactions: int = 5000,
+    approval_manager: Optional[ApprovalManager] = None,
 ) -> FastAPI:
     """Create and configure the DataPilot AI FastAPI application."""
 
@@ -128,6 +164,102 @@ def create_app(
             num_transactions=seed_num_transactions,
         )
         return DataQualityEngine(engine).get_kpis_summary()
+
+    def _get_manager(request: Request) -> ApprovalManager:
+        mgr = getattr(request.app.state, "approval_manager", None)
+        if mgr is None:
+            mgr = approval_manager or get_approval_manager()
+            request.app.state.approval_manager = mgr
+        return mgr
+
+    @app.post("/ask")
+    def ask(payload: AskRequest, request: Request) -> dict[str, Any]:
+        engine = _ensure_engine(
+            request.app,
+            database_url=database_url,
+            num_transactions=seed_num_transactions,
+        )
+        mgr = _get_manager(request)
+        orchestrator = DataPilotOrchestrator(engine=engine, approval_manager=mgr)
+        result = orchestrator.run(
+            question=payload.question,
+            require_approval=payload.require_approval,
+            reviewer=payload.reviewer,
+            approval_id=payload.approval_id,
+        )
+        return result
+
+    @app.get("/approvals")
+    def list_approvals(
+        request: Request,
+        status: Optional[Literal["pending", "approved", "rejected"]] = Query(default=None),
+    ) -> dict[str, Any]:
+        mgr = _get_manager(request)
+        records = [r.model_dump() for r in mgr.list_approvals(status=status)]
+        return {
+            "count": len(records),
+            "approvals": records,
+        }
+
+    @app.post("/approvals/{approval_id}/approve")
+    def approve_request(
+        approval_id: str,
+        request: Request,
+        payload: Optional[ApprovalActionRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        mgr = _get_manager(request)
+        action = payload or ApprovalActionRequest()
+        try:
+            record = mgr.approve(
+                approval_id=approval_id,
+                reviewer=action.reviewer,
+                note=action.note,
+            )
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        execution_result: Optional[dict[str, Any]] = None
+        if action.execute:
+            engine = _ensure_engine(
+                request.app,
+                database_url=database_url,
+                num_transactions=seed_num_transactions,
+            )
+            orchestrator = DataPilotOrchestrator(engine=engine, approval_manager=mgr)
+            execution_result = orchestrator.run(
+                question=record.question,
+                reviewer=record.reviewer,
+                approval_id=record.id,
+            )
+            # Refresh record to include the execution audit_log entry
+            record = mgr.get_approval(approval_id)
+
+        response = record.model_dump()
+        response["execution_result"] = execution_result
+        return response
+
+    @app.post("/approvals/{approval_id}/reject")
+    def reject_request(
+        approval_id: str,
+        request: Request,
+        payload: Optional[ApprovalActionRequest] = Body(default=None),
+    ) -> dict[str, Any]:
+        mgr = _get_manager(request)
+        action = payload or ApprovalActionRequest()
+        try:
+            record = mgr.reject(
+                approval_id=approval_id,
+                reviewer=action.reviewer,
+                note=action.note,
+            )
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return record.model_dump()
 
     return app
 
